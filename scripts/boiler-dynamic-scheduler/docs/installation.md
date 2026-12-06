@@ -66,8 +66,9 @@ fallback schedule and prints `No ENTSO-E token` in the console.
 
 1. On the computer, open a browser and go to `http://192.168.0.48/`.
 2. The **Home** page shows two output cards and two input cards. The left menu
-   contains **Home**, **Actions**, **Schedules**, **Settings**, **Components**
-   and **Advanced**. Click **Advanced** to show **Scripts** and **KVS**.
+   contains **Home**, **Actions**, **Schedules**, **Settings**, **Scripts**,
+   **Components** and **Advanced**. Click **Advanced** to show **KVS**.
+   On some firmware versions **Scripts** is also listed under **Advanced**.
 
 If the page asks for a password, device authentication is enabled; log in with
 the password you set.
@@ -143,18 +144,24 @@ schedule, and you can add the token later without restarting the script.
 1. Open [script.js](../script.js) and copy **all** of its contents. On GitHub,
    click **Raw**, press **Ctrl+A** and then **Ctrl+C**. The first line must
    start with `/* @meta {`: the device reads this block to create the panel.
-2. On the device page, click **Advanced → Scripts**, then **Create script**.
-3. Enter the name `boiler-dynamic-scheduler`.
-4. Click in the editor, select everything that is already there (**Ctrl+A**),
-   and paste with **Ctrl+V**. Nothing may come before the `/* @meta {` line.
-5. Click **Save**.
-6. Do **not** enable **Run on startup** (sometimes shown as a toggle next to the
-   script name) yet; you will do that after testing.
+2. On the device page, click **Scripts** in the left menu, then
+   **Create script**.
+3. In **Script name**, enter `boiler-dynamic-scheduler`.
+4. Click in the editor (the large area with line number `1`), select
+   everything that is already there (**Ctrl+A**), and paste with **Ctrl+V**.
+   Nothing may come before the `/* @meta {` line.
+5. Click the save button: the floppy-disk icon next to **Run** at the top of
+   the editor (or press **Alt+S**). The address bar changes to
+   `#/script/1`: the script is saved but not running yet.
+6. Do **not** enable **Run on startup** yet; you will do that after testing.
+   On the **Scripts** page, the script card shows `Stopped!` and a
+   **Run on startup** switch that must stay off for now.
 
 ## 10. Start the script and watch the console
 
-1. On the script page, click **Start**. The console (log area) is below or next
-   to the editor.
+1. On the **Scripts** page, click the script card to open it, then click
+   **Run** at the top of the editor. The **Console** is below the editor;
+   keep **Only script logs** checked.
 2. Within a few seconds you should see lines like these (times and hours depend
    on the date and current time):
 
@@ -174,7 +181,7 @@ schedule, and you can add the token later without restarting the script.
 
    From tomorrow on, the price plan is used and the light is off.
 
-If **Start** shows an error that begins with `vc:`, the device could not create
+If **Run** shows an error that begins with `vc:`, the device could not create
 the panel; see [Troubleshooting](#troubleshooting).
 
 ## 11. Find the panel on the home page
@@ -216,16 +223,17 @@ an hour in total, mostly waiting.
 
 ## 13. Enable Run on startup
 
-When all checks have passed, go to **Advanced → Scripts** and enable
+When all checks have passed, go to **Scripts** and enable
 **Run on startup** for `boiler-dynamic-scheduler`. Then do the reboot check:
 **Settings → Reboot device → Reboot**, wait about a minute and confirm that the console
 and the panel come back and O1 matches the plan.
 
 ## Updating the script later
 
-1. Open the script, click **Stop**.
+1. Open the script under **Scripts** and click **Stop** (shown instead of
+   **Run** while the script runs).
 2. Replace the editor contents with the new `script.js` (**Ctrl+A**, paste).
-3. Click **Save**, then **Start**.
+3. Click the save icon (**Alt+S**), then **Run**.
 
 Don't delete the script to update it: deleting it also deletes the panel and
 your settings. KVS keys (`entsoe_token`, `boiler_plans`, `boiler_boost_until`)
@@ -235,7 +243,7 @@ are kept either way.
 
 | Problem | Cause and fix |
 |---------|---------------|
-| **Start** reports an error starting with `vc:` | The panel could not be created. The firmware is older than 2.2.0, the `/* @meta` block is not at the very top of the script, or the device already has 10 virtual components. Update the firmware, paste the script again, or delete unused components under **Components** |
+| **Run** reports an error starting with `vc:` | The panel could not be created. The firmware is older than 2.2.0, the `/* @meta` block is not at the very top of the script, or the device already has 10 virtual components. Update the firmware, paste the script again, or delete unused components under **Components** |
 | The console prints `Virtual components unavailable` | The script runs with the defaults from `CONFIG`; the panel is missing. Check the firmware version |
 | `No ENTSO-E token in KVS key 'entsoe_token'` | Step 8 was skipped or the key name is misspelled |
 | `Price fetch failed (HTTP 401)` | The token is wrong or API access was not yet granted. Delete the KVS item and create it again |
@@ -247,7 +255,8 @@ See [operation.md](operation.md) for all console messages and further checks.
 
 ## Uninstall
 
-1. Go to **Advanced → Scripts**, click **Stop** and disable **Run on startup**.
+1. Go to **Scripts**, disable **Run on startup**, open the script and click
+   **Stop**.
 2. Delete the script. This also removes the **Boiler scheduler** panel and its
    settings.
 3. Under **Advanced → KVS**, delete `entsoe_token`, `boiler_plans` and
