@@ -1,16 +1,4 @@
-/* @meta {
-  "vc": {
-    "status": {"type": "text", "access": "rc", "config": {"name": "Boiler status", "persisted": false, "default_value": "Starting", "max_len": 100, "meta": {"ui": {"view": "label"}}}},
-    "plan": {"type": "text", "access": "rc", "config": {"name": "Boiler plan", "persisted": false, "default_value": "", "max_len": 200, "meta": {"ui": {"view": "label"}}}},
-    "boost": {"type": "boolean", "config": {"name": "Boost", "persisted": false, "default_value": false, "meta": {"ui": {"view": "toggle", "titles": ["Off", "On"]}}}},
-    "enabled": {"type": "boolean", "config": {"name": "Scheduler enabled", "persisted": true, "default_value": true, "meta": {"ui": {"view": "toggle", "titles": ["Off", "On"]}}}},
-    "hours": {"type": "number", "config": {"name": "Heating hours per day", "persisted": true, "default_value": 6, "min": 1, "max": 12, "meta": {"ui": {"view": "field", "step": 1, "unit": "h"}}}},
-    "boostMinutes": {"type": "number", "config": {"name": "Boost duration", "persisted": true, "default_value": 60, "min": 5, "max": 240, "meta": {"ui": {"view": "field", "step": 5, "unit": "min"}}}},
-    "nightStart": {"type": "number", "config": {"name": "Fallback night start hour", "persisted": true, "default_value": 2, "min": 0, "max": 23, "meta": {"ui": {"view": "field", "step": 1, "unit": "h"}}}},
-    "dayStart": {"type": "number", "config": {"name": "Fallback afternoon start hour", "persisted": true, "default_value": 12, "min": 0, "max": 23, "meta": {"ui": {"view": "field", "step": 1, "unit": "h"}}}},
-    "group": {"type": "group", "config": {"name": "Boiler scheduler"}, "members": ["@status", "@plan", "@boost", "@enabled", "@hours", "@boostMinutes", "@nightStart", "@dayStart"]}
-  }
-} */
+/* @meta {"vc":{"st":{"type":"text","access":"rc","config":{"name":"Boiler status","meta":{"ui":{"view":"label"}}}},"pl":{"type":"text","access":"rc","config":{"name":"Boiler plan","meta":{"ui":{"view":"label"}}}},"bo":{"type":"boolean","config":{"name":"Boost"}},"en":{"type":"boolean","config":{"name":"Scheduler enabled","persisted":true,"default_value":true}},"hr":{"type":"number","config":{"name":"Heating hours per day","persisted":true,"default_value":6,"min":1,"max":12,"meta":{"ui":{"unit":"h"}}}},"bm":{"type":"number","config":{"name":"Boost duration","persisted":true,"default_value":60,"min":5,"max":240,"meta":{"ui":{"step":5,"unit":"min"}}}},"ns":{"type":"number","config":{"name":"Night start hour","persisted":true,"default_value":2,"min":0,"max":23}},"ds":{"type":"number","config":{"name":"Afternoon start hour","persisted":true,"default_value":12,"min":0,"max":23}},"grp":{"type":"group","config":{"name":"Boiler scheduler"}}}} */
 // Boiler scheduler: runs a relay during the cheapest ENTSO-E day-ahead hours
 // of each Belgian (Europe/Brussels) calendar day, with a fixed fallback schedule.
 // The ENTSO-E security token is read from KVS key "entsoe_token"; see README.md.
@@ -56,25 +44,101 @@ var vcText = {};
 
 // ---------- Virtual components (settings and status) ----------
 
-var VC_ROLES = ["status", "plan", "boost", "enabled", "hours", "boostMinutes", "nightStart", "dayStart"];
+// Internal setting name -> role in the @meta header. Firmware 2.2.0 was seen to
+// process only about the first 1 KB of @meta, so the header is kept compact,
+// and group members are set at runtime instead of with "members".
+var VC_ROLES = [
+  ["status", "st"], ["plan", "pl"], ["boost", "bo"], ["enabled", "en"],
+  ["hours", "hr"], ["boostMinutes", "bm"], ["nightStart", "ns"], ["dayStart", "ds"]
+];
+var VC_GROUP_ROLE = "grp";
 
-function loadVcHandles() {
-  var missing = [];
-  for (var i = 0; i < VC_ROLES.length; i++) {
-    var h = null;
-    try {
-      if (typeof Script !== "undefined" && Script && typeof Script.getVcHandle === "function") {
-        h = Script.getVcHandle(VC_ROLES[i]);
-      }
-    } catch (e) {
-      h = null;
+function vcMissing(names) {
+  print("Virtual components unavailable (" + names.join(", ") + "); using CONFIG defaults for those settings");
+}
+
+function allVcNames() {
+  var names = [];
+  for (var i = 0; i < VC_ROLES.length; i++) names.push(VC_ROLES[i][0]);
+  return names;
+}
+
+// Reads this script's managed components, page by page, as {role: component}.
+function readOwnVcs(owner, offset, found, done) {
+  Shelly.call("Shelly.GetComponents", { dynamic_only: true, include: ["status"], offset: offset }, function (res, ec) {
+    if (ec !== 0 || !res || !res.components) {
+      print("Could not list virtual components:", ec);
+      done(found);
+      return;
     }
-    if (h) vc[VC_ROLES[i]] = h;
-    else missing.push(VC_ROLES[i]);
+    for (var i = 0; i < res.components.length; i++) {
+      var c = res.components[i];
+      if (c && c.attrs && c.attrs.owner === owner && typeof c.attrs.role === "string") {
+        found[c.attrs.role] = c;
+      }
+    }
+    var next = offset + res.components.length;
+    if (res.components.length > 0 && typeof res.total === "number" && next < res.total) {
+      readOwnVcs(owner, next, found, done);
+    } else {
+      done(found);
+    }
+  });
+}
+
+function sameList(a, b) {
+  if (!a || a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
   }
-  if (missing.length > 0) {
-    print("Virtual components unavailable (" + missing.join(", ") + "); using CONFIG defaults for those settings");
+  return true;
+}
+
+function setGroupMembers(group, members) {
+  var current = group.status ? group.status.value : null;
+  if (members.length === 0 || sameList(current, members)) return;
+  var id = Number(group.key.split(":")[1]);
+  Shelly.call("Group.Set", { id: id, value: members }, function (res, ec, msg) {
+    if (ec !== 0) print("Could not fill the Boiler scheduler group:", ec, msg);
+  });
+}
+
+// Handles are requested only for roles that exist: on firmware 2.2.0,
+// Script.getVcHandle() for a declared but uncreated role crashed the device.
+function loadVcHandles(done) {
+  if (typeof Script === "undefined" || !Script || typeof Script.getVcHandle !== "function" ||
+      typeof Shelly.getCurrentScriptId !== "function") {
+    vcMissing(allVcNames());
+    done();
+    return;
   }
+  readOwnVcs("script:" + Shelly.getCurrentScriptId(), 0, {}, function (found) {
+    var missing = [];
+    var members = [];
+    for (var i = 0; i < VC_ROLES.length; i++) {
+      var name = VC_ROLES[i][0];
+      var role = VC_ROLES[i][1];
+      var h = null;
+      if (found[role]) {
+        try {
+          h = Script.getVcHandle(role);
+        } catch (e) {
+          h = null;
+        }
+      }
+      if (h) {
+        vc[name] = h;
+        members.push(found[role].key);
+      } else {
+        missing.push(name);
+      }
+    }
+    if (missing.length > 0) vcMissing(missing);
+    if (found[VC_GROUP_ROLE]) setGroupMembers(found[VC_GROUP_ROLE], members);
+    // Continue from a timer: the device's JS stack is too small to run the
+    // first tick inside this RPC callback.
+    Timer.set(10, false, done);
+  });
 }
 
 function vcValue(role) {
@@ -124,13 +188,15 @@ function planSettingsKey(s) {
 }
 
 // ---------- Europe/Brussels calendar helpers (UTC seconds) ----------
+// The firmware's script stack is small: keep call chains shallow and expressions flat.
 
 function daysFromCivil(y, m, d) {
-  y -= m <= 2 ? 1 : 0;
+  if (m <= 2) y -= 1;
   var era = Math.floor(y / 400);
   var yoe = y - era * 400;
   var mp = (m + 9) % 12;
-  var doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  var a = 153 * mp + 2;
+  var doy = Math.floor(a / 5) + d - 1;
   var doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
   return era * 146097 + doe - 719468;
 }
@@ -139,41 +205,60 @@ function civilFromDays(z) {
   z += 719468;
   var era = Math.floor(z / 146097);
   var doe = z - era * 146097;
-  var yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
-  var doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
-  var mp = Math.floor((5 * doy + 2) / 153);
-  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var a = doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096);
+  var yoe = Math.floor(a / 365);
+  var doy = doe - 365 * yoe - Math.floor(yoe / 4) + Math.floor(yoe / 100);
+  var b = 5 * doy + 2;
+  var mp = Math.floor(b / 153);
+  var c = 153 * mp + 2;
+  var d = doy - Math.floor(c / 5) + 1;
   var m = mp < 10 ? mp + 3 : mp - 9;
-  return { y: yoe + era * 400 + (m <= 2 ? 1 : 0), m: m, d: d };
+  var y = yoe + era * 400;
+  if (m <= 2) y += 1;
+  return { y: y, m: m, d: d };
 }
 
-// EU summer time switches at 01:00 UTC on the last Sunday of March and October.
-function dstSwitchUtc(year, month) {
-  var lastDay = daysFromCivil(year, month + 1, 1) - 1;
-  var weekday = (lastDay + 4) % 7;
-  return (lastDay - weekday) * 86400 + 3600;
+var dstYear = 0;
+var dstOn = 0;
+var dstOff = 0;
+
+// EU summer time runs from 01:00 UTC on the last Sunday of March to that of October.
+function cacheDst(y) {
+  var marchEnd = daysFromCivil(y, 4, 1) - 1;
+  var octoberEnd = marchEnd + 214;
+  dstOn = (marchEnd - (marchEnd + 4) % 7) * 86400 + 3600;
+  dstOff = (octoberEnd - (octoberEnd + 4) % 7) * 86400 + 3600;
+  dstYear = y;
 }
 
 function brusselsOffset(t) {
-  var y = civilFromDays(Math.floor(t / 86400)).y;
-  return t >= dstSwitchUtc(y, 3) && t < dstSwitchUtc(y, 10) ? 7200 : 3600;
+  // An approximate year is enough: it is only off near New Year, far from either switch.
+  var y = 1970 + Math.floor(t / 31556952);
+  if (y !== dstYear) cacheDst(y);
+  if (t >= dstOn && t < dstOff) return 7200;
+  return 3600;
 }
 
 function localDayNumber(t) {
-  return Math.floor((t + brusselsOffset(t)) / 86400);
+  var local = t + brusselsOffset(t);
+  return Math.floor(local / 86400);
 }
 
 function localMinutes(t) {
   var local = t + brusselsOffset(t);
-  return Math.floor((local - Math.floor(local / 86400) * 86400) / 60);
+  var sec = local - Math.floor(local / 86400) * 86400;
+  return Math.floor(sec / 60);
 }
 
 function dayStartUtc(dayNum) {
-  return dayNum * 86400 - brusselsOffset(dayNum * 86400 - 3600);
+  var offset = brusselsOffset(dayNum * 86400 - 3600);
+  return dayNum * 86400 - offset;
 }
 
 function hoursInDay(dayNum) {
-  return Math.round((dayStartUtc(dayNum + 1) - dayStartUtc(dayNum)) / 3600);
+  var start = dayStartUtc(dayNum);
+  var end = dayStartUtc(dayNum + 1);
+  return Math.round((end - start) / 3600);
 }
 
 function dayKey(dayNum) {
@@ -218,7 +303,11 @@ function fallbackHours(dayNum, s) {
     var block = blocks[b];
     var i = 0;
     // On the spring DST day 02:00 does not exist, so start at the next local hour.
-    while (i < n - 1 && Math.floor(localMinutes(start + i * 3600) / 60) < block.startHour) i++;
+    while (i < n - 1) {
+      var minutes = localMinutes(start + i * 3600);
+      if (minutes >= block.startHour * 60) break;
+      i++;
+    }
     // Overlapping blocks continue past already planned hours; the end of the day wraps to its start.
     var added = 0;
     for (var k = 0; added < block.hours && k < n; k++) {
@@ -229,8 +318,21 @@ function fallbackHours(dayNum, s) {
       }
     }
   }
-  out.sort(function (a, b) { return a - b; });
+  sortNumbers(out);
   return out;
+}
+
+// The device runtime has no Array.prototype.sort; lists here hold at most 25 numbers.
+function sortNumbers(list) {
+  for (var i = 1; i < list.length; i++) {
+    var v = list[i];
+    var j = i - 1;
+    while (j >= 0 && list[j] > v) {
+      list[j + 1] = list[j];
+      j--;
+    }
+    list[j + 1] = v;
+  }
 }
 
 function cheapestHours(prices, count) {
@@ -242,7 +344,7 @@ function cheapestHours(prices, count) {
     }
     chosen.push(best);
   }
-  chosen.sort(function (a, b) { return a - b; });
+  sortNumbers(chosen);
   return chosen;
 }
 
@@ -351,7 +453,8 @@ function formatHours(dayNum, hours) {
   var start = dayStartUtc(dayNum);
   var parts = [];
   for (var i = 0; i < hours.length; i++) {
-    parts.push(pad2(Math.floor(localMinutes(start + hours[i] * 3600) / 60)) + ":00");
+    var m = localMinutes(start + hours[i] * 3600);
+    parts.push(pad2(Math.floor(m / 60)) + ":00");
   }
   return parts.join(" ");
 }
@@ -396,10 +499,12 @@ function fetchPlan(dayNum, now) {
       return;
     }
     tokenWarned = false;
+    var periodStart = entsoeTime(dayStartUtc(dayNum));
+    var periodEnd = entsoeTime(dayStartUtc(dayNum + 1));
     var url = CONFIG.apiUrl + "?securityToken=" + token +
       "&documentType=A44&contract_MarketAgreement.type=A01" +
       "&in_Domain=" + CONFIG.biddingZone + "&out_Domain=" + CONFIG.biddingZone +
-      "&periodStart=" + entsoeTime(dayStartUtc(dayNum)) + "&periodEnd=" + entsoeTime(dayStartUtc(dayNum + 1));
+      "&periodStart=" + periodStart + "&periodEnd=" + periodEnd;
     Shelly.call("HTTP.GET", { url: url, timeout: CONFIG.httpTimeoutSec }, function (res, hec, hem) {
       fetchInFlight = false;
       if (hec !== 0 || !res) {
@@ -425,8 +530,10 @@ function fetchPlan(dayNum, now) {
       }
       var s = settings();
       var plan = { d: dayKey(dayNum), s: "e", h: cheapestHours(prices, s.hours), c: planSettingsKey(s) };
-      if (addPlan(plan, dayKey(localDayNumber(now)))) {
+      var todayKey = dayKey(localDayNumber(now));
+      if (addPlan(plan, todayKey)) {
         print("Price plan for", plan.d + ":", formatHours(dayNum, plan.h));
+        requestTick();
       }
     });
   });
@@ -460,7 +567,7 @@ function startBoost(source) {
   boostUntil = now + settings().boostSec;
   print("Boiler boost started/reset from " + source + "; ends at " + localClock(boostUntil));
   saveBoost();
-  tick();
+  requestTick();
 }
 
 function cancelBoost(source) {
@@ -468,7 +575,7 @@ function cancelBoost(source) {
   boostUntil = 0;
   print("Boiler boost cancelled from " + source);
   saveBoost();
-  tick();
+  requestTick();
 }
 
 function handleBoost(ev) {
@@ -558,10 +665,24 @@ function tick() {
     planText("Tomorrow", today + 1, findPlan(dayKey(today + 1))));
   if (vcValue("boost") !== boosting) vcSet("boost", boosting);
 
-  if (!fetchInFlight && !findPlan(dayKey(today + 1)) &&
-      localMinutes(now) >= CONFIG.fetchAfterLocalMinutes && now >= nextFetchAt) {
-    fetchPlan(today + 1, now);
-  }
+  if (fetchInFlight || now < nextFetchAt) return;
+  if (findPlan(dayKey(today + 1))) return;
+  var minutes = localMinutes(now);
+  if (minutes >= CONFIG.fetchAfterLocalMinutes) fetchPlan(today + 1, now);
+}
+
+var tickPending = false;
+
+// Callbacks run tick from a fresh timer so its call chain starts on an empty stack.
+function requestTick() {
+  if (tickPending) return;
+  tickPending = true;
+  if (Timer.set(10, false, runRequestedTick) === null) tickPending = false;
+}
+
+function runRequestedTick() {
+  tickPending = false;
+  tick();
 }
 
 function isValidPlan(p) {
@@ -576,13 +697,16 @@ function isValidPlan(p) {
 function start() {
   if (started) return;
   started = true;
-  loadVcHandles();
+  loadVcHandles(startWithHandles);
+}
+
+function startWithHandles() {
   if (vc.boost) vc.boost.on("change", handleBoostToggle);
   if (vc.enabled) {
     vc.enabled.on("change", function (ev) {
       if (ev && typeof ev.value === "boolean") {
         print("Scheduler", ev.value ? "enabled" : "disabled", "from web UI");
-        tick();
+        requestTick();
       }
     });
   }
@@ -591,10 +715,10 @@ function start() {
     // Re-apply the schedule immediately when the output is changed outside the script.
     if (ev && (ev.component === "switch:" + CONFIG.switchId ||
         ev.component === "switch:" + CONFIG.fallbackSwitchId) &&
-        ev.delta && typeof ev.delta.output === "boolean") tick();
+        ev.delta && typeof ev.delta.output === "boolean") requestTick();
   });
   Timer.set(CONFIG.tickIntervalMs, true, tick);
-  tick();
+  requestTick();
 }
 
 Shelly.call("KVS.Get", { key: CONFIG.plansKey }, function (kv, ec) {

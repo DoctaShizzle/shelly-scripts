@@ -113,11 +113,15 @@ virtual component slots.
 
 | Component | Role in `@meta` | Range | Takes effect |
 |-----------|-----------------|-------|--------------|
-| Scheduler enabled | `enabled` | on/off | Immediately |
-| Heating hours per day | `hours` | 1–12 | Tomorrow's plan; today is never changed |
-| Boost duration | `boostMinutes` | 5–240 min | Next boost |
-| Fallback night start hour | `nightStart` | 0–23 | Tomorrow's plan |
-| Fallback afternoon start hour | `dayStart` | 0–23 | Tomorrow's plan |
+| Scheduler enabled | `en` | on/off | Immediately |
+| Heating hours per day | `hr` | 1–12 | Tomorrow's plan; today is never changed |
+| Boost duration | `bm` | 5–240 min | Next boost |
+| Night start hour | `ns` | 0–23 | Tomorrow's plan; start of the night fallback block |
+| Afternoon start hour | `ds` | 0–23 | Tomorrow's plan; start of the afternoon fallback block |
+
+The read-only **Boiler status** (`st`), **Boiler plan** (`pl`) and **Boost**
+(`bo`) components and the **Boiler scheduler** group (`grp`) complete the
+panel. The script fills the group at startup.
 
 Values are persisted on the device and kept when the script is updated. The
 script rounds non-integer values and clamps them to the ranges above. If the

@@ -106,6 +106,23 @@ toggle, configurable fallback blocks, re-planning after settings changes and
 operation without virtual components. They don't prove compatibility with the
 device firmware; use the operator checks for that.
 
+### Firmware limits found on a Pro 2 with 2.2.0
+
+Keep these in mind when editing the script. The tests emulate the handle crash,
+`Group.Set` and the missing `sort`, but not the size or stack limits:
+
+- The firmware reads only about the first 1 KB of the `@meta` block and ignores
+  the rest. Roles past that point are not created, and requesting a handle for
+  such a role reboots the device. The block uses short role names to stay under
+  the limit. Before requesting handles, the script checks with
+  `Shelly.GetComponents` which of its roles exist.
+- Group members can't be declared in `@meta` within that size, so the script
+  sets them with `Group.Set` at startup.
+- The script stack is small: about six nested calls with nested expressions
+  overflow it. Keep call chains shallow and expressions flat, and run `tick`
+  from a fresh timer (`requestTick`) when a callback triggers it.
+- `Array.prototype.sort` does not exist; use `sortNumbers`.
+
 ## Configuration
 
 Everyday settings are edited in the panel; see

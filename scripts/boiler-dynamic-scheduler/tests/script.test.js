@@ -22,6 +22,7 @@ function loadScript(opts) {
     indicatorSets: [],
     logs: [],
     timers: [],
+    oneShots: [],
     statusHandlers: [],
     eventHandlers: [],
     boostWrites: [],
@@ -36,6 +37,24 @@ function loadScript(opts) {
   Object.keys(vcDefaults).forEach((role) => {
     env.vc[role] = { value: vcDefaults[role], listeners: [], writes: [] };
   });
+  // Managed components as the firmware reports them; opts.vcCreated limits
+  // which roles exist (firmware 2.2.0 created only part of the declaration).
+  const roleKeys = {
+    st: "text:200", pl: "text:201", bo: "boolean:200", en: "boolean:201",
+    hr: "number:200", bm: "number:201", ns: "number:202", ds: "number:203", grp: "group:200"
+  };
+  const roleNames = {
+    st: "status", pl: "plan", bo: "boost", en: "enabled",
+    hr: "hours", bm: "boostMinutes", ns: "nightStart", ds: "dayStart"
+  };
+  const created = opts.vcCreated || Object.keys(roleKeys);
+  env.groupSets = [];
+  env.handleRequests = [];
+  const components = () => [{ key: "switch:0", attrs: {} }].concat(created.map((role) => ({
+    key: roleKeys[role],
+    status: { value: role === "grp" ? [] : env.vc[roleNames[role]].value },
+    attrs: { owner: "script:1", role }
+  })), [{ key: "number:204", attrs: { owner: "script:2", role: "hr" } }]);
   const handle = (role) => {
     const c = env.vc[role];
     return {
@@ -47,9 +66,22 @@ function loadScript(opts) {
   const ctx = {
     print: (...a) => env.logs.push(a.join(" ")),
     atob: (s) => Buffer.from(s, "base64").toString("binary"),
-    Timer: { set: (ms, repeat, cb) => { env.timers.push(cb); return env.timers.length; } },
-    Script: opts.noVc ? undefined : { getVcHandle: (role) => (role in env.vc ? handle(role) : null) },
+    Timer: {
+      set: (ms, repeat, cb) => {
+        if (!repeat) { env.oneShots.push(ms); cb(); return 0; }
+        env.timers.push(cb);
+        return env.timers.length;
+      }
+    },
+    Script: opts.noVc ? undefined : {
+      getVcHandle: (role) => {
+        env.handleRequests.push(role);
+        if (!created.includes(role)) throw new Error("device crash: handle for uncreated role " + role);
+        return handle(roleNames[role]);
+      }
+    },
     Shelly: {
+      getCurrentScriptId: () => 1,
       getComponentStatus: (type, id) => {
         if (type === "sys") return { unixtime: env.now };
         if (type === "switch" && id === 0) return { output: env.output };
@@ -93,6 +125,15 @@ function loadScript(opts) {
         } else if (method === "HTTP.GET") {
           env.urls.push(params.url);
           env.http(params, cb);
+        } else if (method === "Shelly.GetComponents") {
+          assert.strictEqual(params.dynamic_only, true);
+          assert.deepStrictEqual(Array.from(params.include), ["status"]);
+          const all = components();
+          const offset = params.offset || 0;
+          cb({ components: all.slice(offset, offset + 5), offset, total: all.length }, 0, "");
+        } else if (method === "Group.Set") {
+          env.groupSets.push(params);
+          cb(null, 0, "");
         } else {
           assert.fail("unexpected RPC " + method);
         }
@@ -100,6 +141,8 @@ function loadScript(opts) {
     }
   };
   vm.createContext(ctx);
+  // The device runtime has no Array.prototype.sort.
+  vm.runInContext("delete Array.prototype.sort;", ctx);
   vm.runInContext(SOURCE, ctx);
   env.fn = ctx;
   env.tick = () => env.timers[0]();
@@ -160,6 +203,16 @@ test("Belgian calendar days handle normal and DST days", () => {
   const autumn = fn.localDayNumber(utc("2026-10-25T10:00:00Z"));
   assert.strictEqual(fn.hoursInDay(autumn), 25);
   assert.strictEqual(fn.dayStartUtc(autumn), utc("2026-10-24T22:00:00Z"));
+
+  // Exact EU switch instants across cached years, and New Year in both directions.
+  const offsets = [
+    ["2027-03-28T00:59:59Z", 3600], ["2027-03-28T01:00:00Z", 7200],
+    ["2027-10-31T00:59:59Z", 7200], ["2027-10-31T01:00:00Z", 3600],
+    ["2026-03-29T01:00:00Z", 7200], ["2025-12-31T23:30:00Z", 3600],
+    ["2026-12-31T23:30:00Z", 3600], ["2028-01-01T00:30:00Z", 3600]
+  ];
+  for (const [iso, offset] of offsets) assert.strictEqual(fn.brusselsOffset(utc(iso)), offset, iso);
+  assert.strictEqual(fn.dayKey(fn.localDayNumber(utc("2026-12-31T23:30:00Z"))), 20270101);
 });
 
 test("fallback plans six elapsed hours around 02:00 and 12:00, including DST days", () => {
@@ -520,4 +573,23 @@ test("works with CONFIG defaults when virtual components are unavailable", () =>
   assert.ok(env.logs.some((l) => l.includes("Virtual components unavailable")));
   env.press();
   assert.strictEqual(env.kvs.boiler_boost_until, env.now + 3600);
+});
+
+test("fills the group with its members and requests handles only for created roles", () => {
+  const env = loadScript({ now: utc("2026-12-06T08:00:00Z") });
+  assert.strictEqual(env.oneShots[0], 10, "startup continues from a fresh timer");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(env.groupSets)), [{ id: 200, value: [
+    "text:200", "text:201", "boolean:200", "boolean:201",
+    "number:200", "number:201", "number:202", "number:203"
+  ] }]);
+  // Only the first five roles exist, as seen on firmware 2.2.0.
+  const partial = loadScript({
+    now: utc("2026-12-06T08:00:00Z"), vcCreated: ["st", "pl", "bo", "en", "hr"], vc: { hours: 4 }
+  });
+  assert.deepStrictEqual(partial.handleRequests, ["st", "pl", "bo", "en", "hr"]);
+  assert.ok(partial.logs.some((l) => l.includes("unavailable (boostMinutes, nightStart, dayStart)")));
+  assert.strictEqual(partial.vc.status.value, "Boiler OFF - fallback plan");
+  assert.strictEqual(partial.vc.plan.value,
+    "Today (fallback): 02:00 03:00 12:00 13:00 | Tomorrow: not planned yet");
+  assert.deepStrictEqual(partial.groupSets, []);
 });

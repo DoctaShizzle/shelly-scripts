@@ -138,6 +138,15 @@ with a password under **Settings → Authentication** once the installation work
 
 Skip this step if you don't have a token yet. The script then uses the fallback
 schedule, and you can add the token later without restarting the script.
+Alternatively, create the item now with a placeholder value such as
+`REPLACE_WITH_ENTSOE_TOKEN`. The script then prints
+`Price fetch failed (HTTP 401)` after 13:15 and keeps using the fallback.
+
+To replace the value later: open **Advanced → KVS**, click the
+`entsoe_token` card, select the old value in **Value** (**Ctrl+A**), paste the
+real token, and click **Save**. The card footer shows the length; a real
+token is 36 characters long. The script uses the new token at its next fetch
+attempt (within 30 minutes after 13:15); no restart is needed.
 
 ## 9. Create the script
 
@@ -198,12 +207,16 @@ it:
 | **Scheduler enabled** | toggle | Turn off to keep the boiler and light off (boosts still work). Turn on to resume the plan immediately |
 | **Heating hours per day** | number, 1–12 h | Hours planned per day (default 6) |
 | **Boost duration** | number, 5–240 min | Length of a boost (default 60) |
-| **Fallback night start hour** | number, 0–23 | Start of the night fallback block (default 2 = 02:00) |
-| **Fallback afternoon start hour** | number, 0–23 | Start of the afternoon fallback block (default 12 = 12:00) |
+| **Night start hour** | number, 0–23 | Start of the night fallback block (default 2 = 02:00) |
+| **Afternoon start hour** | number, 0–23 | Start of the afternoon fallback block (default 12 = 12:00) |
+
+The panel appears only while the script has run at least once. If it is
+missing, check that the script shows **Stop** (it is running) under **Scripts**
+and that the console has no error.
 
 How settings take effect:
 
-- **Hours per day** and the **fallback start hours** never change today's
+- **Hours per day** and the **night/afternoon start hours** never change today's
   plan. If tomorrow is already planned, tomorrow is planned again with the new
   settings: prices are fetched again, or the fallback is used if they are not
   available by midnight.
@@ -245,6 +258,8 @@ are kept either way.
 |---------|---------------|
 | **Run** reports an error starting with `vc:` | The panel could not be created. The firmware is older than 2.2.0, the `/* @meta` block is not at the very top of the script, or the device already has 10 virtual components. Update the firmware, paste the script again, or delete unused components under **Components** |
 | The console prints `Virtual components unavailable` | The script runs with the defaults from `CONFIG`; the panel is missing. Check the firmware version |
+| The device reboots when you click **Run**, or the panel has fewer than 9 items | The `@meta` block was changed and became too long; firmware 2.2.0 ignores everything after about the first 1 KB. Paste the original `script.js` again |
+| `Too much recursion - the stack is about to overflow` or `Function "sort" not found` | An edited script uses deeper calls or JavaScript features than the device supports. Paste the original `script.js` again |
 | `No ENTSO-E token in KVS key 'entsoe_token'` | Step 8 was skipped or the key name is misspelled |
 | `Price fetch failed (HTTP 401)` | The token is wrong or API access was not yet granted. Delete the KVS item and create it again |
 | `Waiting for time sync` | The device has no internet or time yet; check the network and **Settings → Location and time** |
