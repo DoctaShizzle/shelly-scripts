@@ -19,7 +19,7 @@ have checked that it is suitable for your device and connected equipment.
 
 | Script | Description | Status |
 | --- | --- | --- |
-| [Boiler ENTSO-E scheduler](scripts/boiler-entsoe-scheduler/README.md) | Runs a boiler relay on a Shelly Pro 2 during the 6 cheapest Belgian day-ahead hours, with a fixed fallback schedule. | Unit-tested; not yet verified on device firmware. |
+| [Boiler dynamic scheduler](scripts/boiler-dynamic-scheduler/README.md) | Schedules a Shelly Pro 2 boiler using Belgian day-ahead prices, with fixed fallback, a button or web UI boost, an O2 fallback indicator, and a status and settings panel in the device web UI. Requires firmware 2.2.0 or newer. | Unit-tested; not yet verified on device firmware. |
 
 ## Repository structure
 
