@@ -25,7 +25,9 @@ device has another address, use that instead.
 | A computer on the same network as the Shelly | The page above opens |
 | Device has internet access and the correct time | The date and time at the bottom of the page are correct |
 | Boiler, light and button are wired | See step 2 |
-| An ENTSO-E API token | See step 3; registration can take a few working days |
+
+No account or API token is needed: the prices come from the free
+[Energy-Charts API](https://api.energy-charts.info/).
 
 The script needs firmware 2.2.0 or newer because it lets the device create the
 settings and status panel automatically. On older firmware the script will not
@@ -44,25 +46,7 @@ Have this done or checked by a qualified electrician.
   marked **SW1** or **I1** on the device. In the web page and the API, this is
   called **Input (0)**: Shelly counts from 0.
 
-## 3. Get an ENTSO-E security token
-
-The day-ahead prices come from the ENTSO-E Transparency Platform. You need a
-free account and a personal token (a long code that works like a password).
-
-1. Register at the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/)
-   and confirm your email address.
-2. Send an email to `transparency@entsoe.eu` with the subject
-   **Restful API access**. In the body, write the email address of your account.
-3. Wait for the confirmation. This can take a few working days.
-4. Log in, open **My Account Settings** and click **Generate a new token**.
-   Copy the token.
-
-Treat the token like a password: don't post it in chats, forums or Git.
-
-You can install and test the script before you have a token. It then uses the
-fallback schedule and prints `No ENTSO-E token` in the console.
-
-## 4. Open the device web page
+## 3. Open the device web page
 
 1. On the computer, open a browser and go to `http://192.168.0.48/`.
 2. The **Home** page shows two output cards and two input cards. The left menu
@@ -73,7 +57,7 @@ fallback schedule and prints `No ENTSO-E token` in the console.
 If the page asks for a password, device authentication is enabled; log in with
 the password you set.
 
-## 5. Configure output 1 (boiler) and the boost button
+## 4. Configure output 1 (boiler) and the boost button
 
 By default, each input directly switches its output. The script must be in sole
 control of the boiler, so the input is disconnected from the output
@@ -98,7 +82,7 @@ control of the boiler, so the input is disconnected from the output
 7. Make sure **Lock inputs** is disabled. When locked, the device ignores the
    boost button.
 
-## 6. Configure output 2 (fallback light)
+## 5. Configure output 2 (fallback light)
 
 1. Go back to **Home**, click the second output card (**Output (1)**), or go
    directly to `http://192.168.0.48/#/switch/1/settings`.
@@ -109,7 +93,7 @@ control of the boiler, so the input is disconnected from the output
 5. Under **Timers**, make sure **Auto on** and **Auto off** are disabled.
 6. Optionally, rename the output to `Fallback light`.
 
-## 7. Remove conflicting automations
+## 6. Remove conflicting automations
 
 Nothing else may switch O1 or O2, or the script and the other automation will
 fight each other.
@@ -120,35 +104,7 @@ fight each other.
 2. Click **Actions** and remove actions that switch O1 or O2.
 3. Also check the Shelly Smart Control app or cloud scenes, if you use them.
 
-## 8. Store the ENTSO-E token on the device
-
-The token is stored in the device's Key-Value Store (KVS), not in the script,
-so it never ends up in this repository.
-
-1. In the left menu, click **Advanced → KVS**.
-2. Click the **+** button (**Add new KVS item**).
-3. In **Key**, type exactly: `entsoe_token`
-4. Leave **Format as JSON** unchecked.
-5. In **Value**, paste the token. Make sure there are no spaces or line breaks
-   before or after it; the page warns that invisible characters count too.
-6. Click **Create**. The list now shows one item, `entsoe_token`.
-
-Anyone who can open the device web page can read KVS values. Protect the device
-with a password under **Settings → Authentication** once the installation works.
-
-Skip this step if you don't have a token yet. The script then uses the fallback
-schedule, and you can add the token later without restarting the script.
-Alternatively, create the item now with a placeholder value such as
-`REPLACE_WITH_ENTSOE_TOKEN`. The script then prints
-`Price fetch failed (HTTP 401)` after 13:15 and keeps using the fallback.
-
-To replace the value later: open **Advanced → KVS**, click the
-`entsoe_token` card, select the old value in **Value** (**Ctrl+A**), paste the
-real token, and click **Save**. The card footer shows the length; a real
-token is 36 characters long. The script uses the new token at its next fetch
-attempt (within 30 minutes after 13:15); no restart is needed.
-
-## 9. Create the script
+## 7. Create the script
 
 1. Open [script.js](../script.js) and copy **all** of its contents. On GitHub,
    click **Raw**, press **Ctrl+A** and then **Ctrl+C**. The first line must
@@ -162,11 +118,24 @@ attempt (within 30 minutes after 13:15); no restart is needed.
 5. Click the save button: the floppy-disk icon next to **Run** at the top of
    the editor (or press **Alt+S**). The address bar changes to
    `#/script/1`: the script is saved but not running yet.
-6. Do **not** enable **Run on startup** yet; you will do that after testing.
-   On the **Scripts** page, the script card shows `Stopped!` and a
-   **Run on startup** switch that must stay off for now.
+6. Do **not** enable **Run on startup** yet; you will do that in step 11,
+   after testing. On the **Scripts** page, the script card shows `Stopped!`
+   and a **Run on startup** switch that must stay off for now.
 
-## 10. Start the script and watch the console
+### Run and Run on startup
+
+A script has two separate controls. You need both, at different moments:
+
+| Control | Where | What it does | When to use it |
+|---------|-------|--------------|----------------|
+| **Run** (becomes **Stop** while running) | Top of the script editor | Starts the script **once, now**. It keeps running until you click **Stop** or the device restarts. After a reboot or power failure it does **not** start again by itself | Step 8, for testing, and after every update |
+| **Run on startup** | Switch on the script card on the **Scripts** page | Starts the script **automatically every time the device starts**, for example after a power failure, firmware update or reboot. It does not start the script now | Step 11, once the checks have passed. Required for unattended use |
+
+Without **Run on startup**, the script is stopped after any restart. The boiler
+then stays off (step 4 sets **Action on power on** to **Turn OFF**) and nothing
+heats until you click **Run** again.
+
+## 8. Start the script and watch the console
 
 1. On the **Scripts** page, click the script card to open it, then click
    **Run** at the top of the editor. The **Console** is below the editor;
@@ -182,18 +151,22 @@ attempt (within 30 minutes after 13:15); no restart is needed.
 
    On the first day the script always uses the fallback, because there are no
    prices yet. O2 (the light) is therefore on today.
-3. After 13:15 Belgian time, the script fetches tomorrow's prices. Expect:
+3. After 13:15 Belgian time, the script fetches tomorrow's prices. If you start
+   it after 13:15, this happens within a few seconds. Expect:
 
    ```text
    Price plan for 20261207: 01:00 03:00 05:00 10:00 22:00 23:00
    ```
 
-   From tomorrow on, the price plan is used and the light is off.
+   From tomorrow on, the price plan is used and the light is off. If the
+   prices are not published yet, the console shows
+   `Price fetch failed (HTTP 404, not published yet); retrying in 30 min`.
+   That is normal; the script tries again.
 
 If **Run** shows an error that begins with `vc:`, the device could not create
 the panel; see [Troubleshooting](#troubleshooting).
 
-## 11. Find the panel on the home page
+## 9. Find the panel on the home page
 
 Starting the script creates a group of virtual components called
 **Boiler scheduler**. Open **Home** (or **Components** in the left menu) to see
@@ -229,28 +202,38 @@ gets the larger half: 6 hours gives 3 + 3; 7 hours gives 4 at night and 3 in
 the afternoon. If the blocks overlap, the second block continues after the
 first. If a block runs past midnight, it continues at the start of the same day.
 
-## 12. Test before enabling auto-start
+## 10. Test before enabling auto-start
 
 Do all [operator checks](operation.md#operator-checks). They take about
 an hour in total, mostly waiting.
 
-## 13. Enable Run on startup
+## 11. Enable Run on startup
 
-When all checks have passed, go to **Scripts** and enable
-**Run on startup** for `boiler-dynamic-scheduler`. Then do the reboot check:
-**Settings → Reboot device → Reboot**, wait about a minute and confirm that the console
-and the panel come back and O1 matches the plan.
+When all checks have passed:
+
+1. Go to **Scripts** in the left menu.
+2. On the `boiler-dynamic-scheduler` card, turn on **Run on startup**.
+3. Make sure the card also shows the script as running. **Run on startup**
+   doesn't start it now; if it is stopped, open it and click **Run**.
+4. Do the reboot check: **Settings → Reboot device → Reboot**. Wait about a
+   minute, then confirm that the script is running, the console and the panel
+   come back, and O1 matches the plan.
 
 ## Updating the script later
 
 1. Open the script under **Scripts** and click **Stop** (shown instead of
    **Run** while the script runs).
 2. Replace the editor contents with the new `script.js` (**Ctrl+A**, paste).
-3. Click the save icon (**Alt+S**), then **Run**.
+3. Click the save icon (**Alt+S**), then **Run**. **Run on startup** stays as
+   it was.
 
 Don't delete the script to update it: deleting it also deletes the panel and
-your settings. KVS keys (`entsoe_token`, `boiler_plans`, `boiler_boost_until`)
-are kept either way.
+your settings. KVS keys (`boiler_plans`, `boiler_boost_until`) are kept either
+way.
+
+If you installed an earlier version that used ENTSO-E, it stored a token in
+KVS key `entsoe_token`. The current version doesn't use it: delete it under
+**Advanced → KVS**.
 
 ## Troubleshooting
 
@@ -260,11 +243,13 @@ are kept either way.
 | The console prints `Virtual components unavailable` | The script runs with the defaults from `CONFIG`; the panel is missing. Check the firmware version |
 | The device reboots when you click **Run**, or the panel has fewer than 9 items | The `@meta` block was changed and became too long; firmware 2.2.0 ignores everything after about the first 1 KB. Paste the original `script.js` again |
 | `Too much recursion - the stack is about to overflow` or `Function "sort" not found` | An edited script uses deeper calls or JavaScript features than the device supports. Paste the original `script.js` again |
-| `No ENTSO-E token in KVS key 'entsoe_token'` | Step 8 was skipped or the key name is misspelled |
-| `Price fetch failed (HTTP 401)` | The token is wrong or API access was not yet granted. Delete the KVS item and create it again |
+| The script card shows `out of memory` or the script stops by itself | All scripts on the device share about 25 KB of memory. Stop or delete other scripts, then click **Run** again. Don't change the price source to a larger response; see [algorithm.md](algorithm.md#price-data-source) |
+| The script is stopped after a power failure or reboot | **Run on startup** is off (step 11) |
+| `Price fetch failed (HTTP 404, not published yet)` | Normal before the prices are published (usually around 13:00). The script retries every 30 minutes |
+| `Price fetch failed (error -114 ...)` or `(error -104 ...)` | No internet access, DNS failure or timeout. Today's plan continues; tomorrow uses the fallback if this lasts until midnight |
 | `Waiting for time sync` | The device has no internet or time yet; check the network and **Settings → Location and time** |
 | The button does nothing | Input (0) is not set to **Button**, **Lock inputs** is enabled, or the script is stopped |
-| The boiler switches by itself at the wrong time | Another schedule, action or app scene also switches O1 (step 7) |
+| The boiler switches by itself at the wrong time | Another schedule, action or app scene also switches O1 (step 6) |
 
 See [operation.md](operation.md) for all console messages and further checks.
 
@@ -274,8 +259,8 @@ See [operation.md](operation.md) for all console messages and further checks.
    **Stop**.
 2. Delete the script. This also removes the **Boiler scheduler** panel and its
    settings.
-3. Under **Advanced → KVS**, delete `entsoe_token`, `boiler_plans` and
-   `boiler_boost_until`.
+3. Under **Advanced → KVS**, delete `boiler_plans` and `boiler_boost_until`
+   (and `entsoe_token`, if an earlier version left it there).
 4. If you want the inputs to switch the outputs directly again, set
    **Set output type** back to **Toggle** (and Input (0) back to **Switch**) on
    both outputs' **Input/Output settings** pages.

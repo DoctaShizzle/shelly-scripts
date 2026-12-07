@@ -1,7 +1,8 @@
 /* @meta {"vc":{"st":{"type":"text","access":"rc","config":{"name":"Boiler status","meta":{"ui":{"view":"label"}}}},"pl":{"type":"text","access":"rc","config":{"name":"Boiler plan","meta":{"ui":{"view":"label"}}}},"bo":{"type":"boolean","config":{"name":"Boost"}},"en":{"type":"boolean","config":{"name":"Scheduler enabled","persisted":true,"default_value":true}},"hr":{"type":"number","config":{"name":"Heating hours per day","persisted":true,"default_value":6,"min":1,"max":12,"meta":{"ui":{"unit":"h"}}}},"bm":{"type":"number","config":{"name":"Boost duration","persisted":true,"default_value":60,"min":5,"max":240,"meta":{"ui":{"step":5,"unit":"min"}}}},"ns":{"type":"number","config":{"name":"Night start hour","persisted":true,"default_value":2,"min":0,"max":23}},"ds":{"type":"number","config":{"name":"Afternoon start hour","persisted":true,"default_value":12,"min":0,"max":23}},"grp":{"type":"group","config":{"name":"Boiler scheduler"}}}} */
-// Boiler scheduler: runs a relay during the cheapest ENTSO-E day-ahead hours
-// of each Belgian (Europe/Brussels) calendar day, with a fixed fallback schedule.
-// The ENTSO-E security token is read from KVS key "entsoe_token"; see README.md.
+// Boiler scheduler: runs a relay during the cheapest day-ahead hours of each
+// Belgian (Europe/Brussels) calendar day, with a fixed fallback schedule.
+// Prices come from the Energy-Charts API (Fraunhofer ISE, data CC BY 4.0);
+// see docs/algorithm.md for why this source is used instead of ENTSO-E.
 // The @meta block above makes the firmware create the virtual components that
 // show status and settings in the web UI. They are removed with the script.
 
@@ -15,14 +16,13 @@ var CONFIG = {
   // Belgian local time. The night block gets the larger half of hoursPerDay.
   fallbackNightStartHour: 2,
   fallbackDayStartHour: 12,
-  biddingZone: "10YBE----------2",
-  apiUrl: "https://web-api.tp.entsoe.eu/api",
+  biddingZone: "BE",
+  apiUrl: "https://api.energy-charts.info/price",
   // Day-ahead prices are normally published around 13:00 Belgian time.
   fetchAfterLocalMinutes: 13 * 60 + 15,
   retryIntervalSec: 30 * 60,
   httpTimeoutSec: 30,
   tickIntervalMs: 15 * 1000,
-  tokenKey: "entsoe_token",
   plansKey: "boiler_plans",
   boostKey: "boiler_boost_until"
 };
@@ -37,7 +37,6 @@ var lastDesired = null;
 var lastFallback = null;
 var timeWarned = false;
 var switchWarned = [false, false];
-var tokenWarned = false;
 var started = false;
 var vc = {};
 var vcText = {};
@@ -270,24 +269,6 @@ function pad2(n) {
   return n < 10 ? "0" + n : "" + n;
 }
 
-function entsoeTime(t) {
-  var c = civilFromDays(Math.floor(t / 86400));
-  var sec = t - Math.floor(t / 86400) * 86400;
-  return "" + c.y + pad2(c.m) + pad2(c.d) + pad2(Math.floor(sec / 3600)) + pad2(Math.floor((sec % 3600) / 60));
-}
-
-function parseIsoUtc(s) {
-  // ENTSO-E format: YYYY-MM-DDTHH:MMZ
-  if (typeof s !== "string" || s.length < 17) return null;
-  var y = parseInt(s.substring(0, 4), 10);
-  var mo = parseInt(s.substring(5, 7), 10);
-  var d = parseInt(s.substring(8, 10), 10);
-  var h = parseInt(s.substring(11, 13), 10);
-  var mi = parseInt(s.substring(14, 16), 10);
-  if (isNaN(y) || isNaN(mo) || isNaN(d) || isNaN(h) || isNaN(mi)) return null;
-  return daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60;
-}
-
 // ---------- Planning ----------
 
 function fallbackHours(dayNum, s) {
@@ -348,76 +329,48 @@ function cheapestHours(prices, count) {
   return chosen;
 }
 
-function tagValue(xml, tag, from, to) {
-  var open = "<" + tag + ">";
-  var i = xml.indexOf(open, from);
-  if (i < 0 || i >= to) return null;
-  var j = xml.indexOf("</" + tag + ">", i);
-  if (j < 0 || j > to) return null;
-  return xml.substring(i + open.length, j);
-}
-
-function resolutionSeconds(r) {
-  if (r === "PT15M") return 900;
-  if (r === "PT30M") return 1800;
-  if (r === "PT60M") return 3600;
-  return 0;
-}
-
-function addPrice(acc, periodStart, res, fromPos, toPos, price) {
-  for (var p = fromPos; p <= toPos; p++) {
-    var hour = Math.floor((periodStart + (p - 1) * res - acc.start) / 3600);
-    if (hour >= 0 && hour < acc.sum.length) {
-      acc.sum[hour] += price * res;
-      acc.dur[hour] += res;
-    }
-  }
-}
-
+// Parses an Energy-Charts /price response: {"unix_seconds":[...],"price":[...]},
+// where each price applies from its timestamp until the next one.
 // Returns the average price for each hour of the local day, or null if incomplete.
-function hourlyPrices(xml, dayNum) {
-  if (typeof xml !== "string" || xml.indexOf("Publication_MarketDocument") < 0) return null;
-  var n = hoursInDay(dayNum);
-  var acc = { start: dayStartUtc(dayNum), sum: [], dur: [] };
-  for (var h = 0; h < n; h++) {
-    acc.sum.push(0);
-    acc.dur.push(0);
+function hourlyPrices(body, dayNum) {
+  var data = null;
+  try {
+    data = JSON.parse(body);
+  } catch (e) {
+    return null;
   }
-  var pos = 0;
-  while (true) {
-    var p = xml.indexOf("<Period>", pos);
-    if (p < 0) break;
-    var pe = xml.indexOf("</Period>", p);
-    if (pe < 0) return null;
-    var tStart = parseIsoUtc(tagValue(xml, "start", p, pe));
-    var tEnd = parseIsoUtc(tagValue(xml, "end", p, pe));
-    var res = resolutionSeconds(tagValue(xml, "resolution", p, pe));
-    if (tStart === null || tEnd === null || res === 0 || tEnd <= tStart) return null;
-    var count = Math.round((tEnd - tStart) / res);
-    var q = p;
-    var prevPos = 0;
-    var prevPrice = null;
-    while (true) {
-      var pt = xml.indexOf("<Point>", q);
-      if (pt < 0 || pt > pe) break;
-      var ptEnd = xml.indexOf("</Point>", pt);
-      if (ptEnd < 0 || ptEnd > pe) return null;
-      var position = parseInt(tagValue(xml, "position", pt, ptEnd), 10);
-      var price = parseFloat(tagValue(xml, "price.amount", pt, ptEnd));
-      if (isNaN(position) || isNaN(price) || position <= prevPos || position > count) return null;
-      // A03 curves omit positions whose price equals the previous one.
-      if (prevPrice !== null) addPrice(acc, tStart, res, prevPos, position - 1, prevPrice);
-      prevPos = position;
-      prevPrice = price;
-      q = ptEnd;
+  if (!data || typeof data !== "object") return null;
+  var ts = data.unix_seconds;
+  var pr = data.price;
+  data = null;
+  if (!ts || !pr || typeof ts.length !== "number" || ts.length < 2 || ts.length !== pr.length) return null;
+  // Slots must be evenly spaced and divide an hour; a gap or duplicate rejects the data.
+  var res = ts[1] - ts[0];
+  if (res !== 900 && res !== 1800 && res !== 3600) return null;
+  var n = hoursInDay(dayNum);
+  var start = dayStartUtc(dayNum);
+  var sum = [];
+  var dur = [];
+  for (var h = 0; h < n; h++) {
+    sum.push(0);
+    dur.push(0);
+  }
+  for (var i = 0; i < ts.length; i++) {
+    var t = ts[i];
+    var p = pr[i];
+    // A null price means that slot is not published.
+    if (typeof t !== "number" || typeof p !== "number") return null;
+    if (i > 0 && t - ts[i - 1] !== res) return null;
+    var hour = Math.floor((t - start) / 3600);
+    if (hour >= 0 && hour < n) {
+      sum[hour] += p * res;
+      dur[hour] += res;
     }
-    if (prevPrice !== null) addPrice(acc, tStart, res, prevPos, count, prevPrice);
-    pos = pe;
   }
   var prices = [];
-  for (var i = 0; i < n; i++) {
-    if (acc.dur[i] < 3600) return null;
-    prices.push(acc.sum[i] / acc.dur[i]);
+  for (var k = 0; k < n; k++) {
+    if (dur[k] !== 3600) return null;
+    prices.push(sum[k] / 3600);
   }
   return prices;
 }
@@ -480,7 +433,7 @@ function dropStalePlans(todayKey, settingsKey) {
   print("Settings changed; re-planning", dropped.join(", "));
 }
 
-// ---------- ENTSO-E fetch ----------
+// ---------- Price fetch (Energy-Charts) ----------
 
 function scheduleRetry(now, reason) {
   nextFetchAt = now + CONFIG.retryIntervalSec;
@@ -489,53 +442,35 @@ function scheduleRetry(now, reason) {
 
 function fetchPlan(dayNum, now) {
   fetchInFlight = true;
-  Shelly.call("KVS.Get", { key: CONFIG.tokenKey }, function (kv, ec) {
-    var token = ec === 0 && kv && typeof kv.value === "string" ? kv.value : "";
-    if (token === "") {
-      fetchInFlight = false;
-      nextFetchAt = now + CONFIG.retryIntervalSec;
-      if (!tokenWarned) print("No ENTSO-E token in KVS key '" + CONFIG.tokenKey + "'; using fallback schedule");
-      tokenWarned = true;
+  // "end" is inclusive, so stop one second before the next local day.
+  var url = CONFIG.apiUrl + "?bzn=" + CONFIG.biddingZone +
+    "&start=" + dayStartUtc(dayNum) + "&end=" + (dayStartUtc(dayNum + 1) - 1);
+  Shelly.call("HTTP.GET", { url: url, timeout: CONFIG.httpTimeoutSec }, function (res, hec, hem) {
+    fetchInFlight = false;
+    if (hec !== 0 || !res) {
+      scheduleRetry(now, "error " + hec + " " + hem);
       return;
     }
-    tokenWarned = false;
-    var periodStart = entsoeTime(dayStartUtc(dayNum));
-    var periodEnd = entsoeTime(dayStartUtc(dayNum + 1));
-    var url = CONFIG.apiUrl + "?securityToken=" + token +
-      "&documentType=A44&contract_MarketAgreement.type=A01" +
-      "&in_Domain=" + CONFIG.biddingZone + "&out_Domain=" + CONFIG.biddingZone +
-      "&periodStart=" + periodStart + "&periodEnd=" + periodEnd;
-    Shelly.call("HTTP.GET", { url: url, timeout: CONFIG.httpTimeoutSec }, function (res, hec, hem) {
-      fetchInFlight = false;
-      if (hec !== 0 || !res) {
-        scheduleRetry(now, "error " + hec + " " + hem);
-        return;
-      }
-      if (res.code !== 200) {
-        scheduleRetry(now, "HTTP " + res.code);
-        return;
-      }
-      var prices = null;
-      try {
-        var body = typeof res.body === "string" ? res.body : (typeof res.body_b64 === "string" ? atob(res.body_b64) : "");
-        res = null;
-        prices = hourlyPrices(body, dayNum);
-        body = null;
-      } catch (e) {
-        prices = null;
-      }
-      if (!prices) {
-        scheduleRetry(now, "no complete price data");
-        return;
-      }
-      var s = settings();
-      var plan = { d: dayKey(dayNum), s: "e", h: cheapestHours(prices, s.hours), c: planSettingsKey(s) };
-      var todayKey = dayKey(localDayNumber(now));
-      if (addPlan(plan, todayKey)) {
-        print("Price plan for", plan.d + ":", formatHours(dayNum, plan.h));
-        requestTick();
-      }
-    });
+    if (res.code !== 200) {
+      // The API answers 404 until the day's prices are published.
+      scheduleRetry(now, "HTTP " + res.code + (res.code === 404 ? ", not published yet" : ""));
+      return;
+    }
+    var body = typeof res.body === "string" ? res.body : "";
+    res = null;
+    var prices = hourlyPrices(body, dayNum);
+    body = null;
+    if (!prices) {
+      scheduleRetry(now, "no complete price data");
+      return;
+    }
+    var s = settings();
+    var plan = { d: dayKey(dayNum), s: "e", h: cheapestHours(prices, s.hours), c: planSettingsKey(s) };
+    var todayKey = dayKey(localDayNumber(now));
+    if (addPlan(plan, todayKey)) {
+      print("Price plan for", plan.d + ":", formatHours(dayNum, plan.h));
+      requestTick();
+    }
   });
 }
 

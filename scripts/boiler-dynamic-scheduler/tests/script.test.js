@@ -65,7 +65,6 @@ function loadScript(opts) {
   };
   const ctx = {
     print: (...a) => env.logs.push(a.join(" ")),
-    atob: (s) => Buffer.from(s, "base64").toString("binary"),
     Timer: {
       set: (ms, repeat, cb) => {
         if (!repeat) { env.oneShots.push(ms); cb(); return 0; }
@@ -162,38 +161,36 @@ function loadScript(opts) {
   return env;
 }
 
-function priceXml(startIso, endIso, resolution, prices, curveType) {
-  let points = "";
-  let prev = null;
-  prices.forEach((p, i) => {
-    if (curveType === "A03" && p === prev) return;
-    prev = p;
-    points += `<Point>\n<position>${i + 1}</position>\n<price.amount>${p}</price.amount>\n</Point>\n`;
+// Builds an Energy-Charts /price response with one price per slot from startIso.
+function priceJson(startIso, resSec, prices) {
+  const t0 = utc(startIso);
+  return JSON.stringify({
+    license_info: "CC BY 4.0 (creativecommons.org/licenses/by/4.0) from Bundesnetzagentur | SMARD.de",
+    unix_seconds: prices.map((_, i) => t0 + i * resSec),
+    price: prices,
+    unit: "EUR / MWh",
+    deprecated: false
   });
-  return '<?xml version="1.0"?><Publication_MarketDocument>' +
-    "<period.timeInterval><start>ignored</start></period.timeInterval>" +
-    `<TimeSeries><curveType>${curveType}</curveType><Period><timeInterval><start>${startIso}</start>` +
-    `<end>${endIso}</end></timeInterval><resolution>${resolution}</resolution>${points}</Period></TimeSeries>` +
-    "</Publication_MarketDocument>";
 }
 
 // Prices for 2026-12-07 in 15-minute resolution; cheapest hours are 1, 3, 5, 10, 22, 23.
-function dec7Xml() {
+function dec7Json() {
   const hourly = Array.from({ length: 24 }, (_, h) => 100 + h);
   [1, 3, 5, 10, 22, 23].forEach((h, i) => { hourly[h] = 10 + i; });
   const quarters = [];
   hourly.forEach((p) => quarters.push(p - 1, p + 1, p, p));
-  return priceXml("2026-12-06T23:00Z", "2026-12-07T23:00Z", "PT15M", quarters, "A01");
+  return priceJson("2026-12-06T23:00:00Z", 900, quarters);
 }
 
 const okResponse = (body) => (params, cb) => cb({ code: 200, body: body }, 0, "");
+const apiDown = (params, cb) => cb(null, -114, "unavailable");
 
 test("Belgian calendar days handle normal and DST days", () => {
   const { fn } = loadScript({ now: utc("2026-12-06T12:00:00Z") });
   const normal = fn.localDayNumber(utc("2026-12-06T12:00:00Z"));
   assert.strictEqual(fn.hoursInDay(normal), 24);
   assert.strictEqual(fn.dayKey(normal), 20261206);
-  assert.strictEqual(fn.entsoeTime(fn.dayStartUtc(normal)), "202612052300");
+  assert.strictEqual(fn.dayStartUtc(normal), utc("2026-12-05T23:00:00Z"));
   assert.strictEqual(fn.dayKey(fn.localDayNumber(utc("2026-12-05T23:30:00Z"))), 20261206);
 
   const spring = fn.localDayNumber(utc("2026-03-29T10:00:00Z"));
@@ -228,18 +225,24 @@ test("fallback plans six elapsed hours around 02:00 and 12:00, including DST day
   assert.strictEqual(fn.formatHours(autumn, fn.fallbackHours(autumn)), "02:00 02:00 03:00 12:00 13:00 14:00");
 });
 
-test("parses A03 15-minute prices into hourly averages and picks the cheapest hours", () => {
+test("parses 15-minute prices into hourly averages and picks the cheapest hours", () => {
   const { fn } = loadScript({ now: utc("2026-03-28T12:00:00Z") });
   const spring = fn.localDayNumber(utc("2026-03-29T10:00:00Z"));
   const quarters = [];
   for (let h = 0; h < 23; h++) for (let k = 0; k < 4; k++) quarters.push(h < 6 ? 50 : 80);
   quarters[40] = 1;
-  const prices = fn.hourlyPrices(priceXml("2026-03-28T23:00Z", "2026-03-29T22:00Z", "PT15M", quarters, "A03"), spring);
+  const prices = fn.hourlyPrices(priceJson("2026-03-28T23:00:00Z", 900, quarters), spring);
   assert.strictEqual(prices.length, 23);
   assert.strictEqual(prices[0], 50);
   assert.strictEqual(prices[10], (1 + 80 * 3) / 4);
   assert.strictEqual(prices[22], 80);
   assert.deepStrictEqual(Array.from(fn.cheapestHours(prices, 6)), [0, 1, 2, 3, 4, 5]);
+
+  // The 25-hour autumn day, with a slot of the next day included and ignored.
+  const autumn = fn.localDayNumber(utc("2026-10-25T10:00:00Z"));
+  const long = fn.hourlyPrices(priceJson("2026-10-24T22:00:00Z", 3600, Array(25).fill(3).concat([999])), autumn);
+  assert.strictEqual(long.length, 25);
+  assert.ok(long.every((p) => p === 3));
 });
 
 test("selects non-consecutive cheapest hours and breaks ties by earliest hour", () => {
@@ -249,29 +252,38 @@ test("selects non-consecutive cheapest hours and breaks ties by earliest hour", 
   assert.deepStrictEqual(Array.from(fn.cheapestHours(prices, 6)), [0, 1, 2, 9, 15, 20]);
 });
 
-test("rejects incomplete, empty and malformed price documents", () => {
+test("rejects incomplete, gapped and malformed price responses", () => {
   const { fn } = loadScript({ now: utc("2026-03-28T12:00:00Z") });
   const spring = fn.localDayNumber(utc("2026-03-29T10:00:00Z"));
-  const hourly = priceXml("2026-03-28T23:00Z", "2026-03-29T22:00Z", "PT60M", Array(23).fill(7), "A01");
-  assert.strictEqual(fn.hourlyPrices(hourly, spring).length, 23);
-  const partial = priceXml("2026-03-28T23:00Z", "2026-03-29T12:00Z", "PT60M", Array(13).fill(7), "A01");
-  assert.strictEqual(fn.hourlyPrices(partial, spring), null);
-  assert.strictEqual(fn.hourlyPrices("<Acknowledgement_MarketDocument>No matching data</Acknowledgement_MarketDocument>", spring), null);
-  assert.strictEqual(fn.hourlyPrices("<Publication_MarketDocument><Period><timeInterval><start>bad", spring), null);
+  const start = "2026-03-28T23:00:00Z";
+  assert.strictEqual(fn.hourlyPrices(priceJson(start, 3600, Array(23).fill(7)), spring).length, 23);
+  assert.strictEqual(fn.hourlyPrices(priceJson(start, 3600, Array(13).fill(7)), spring), null, "partial day");
+  const withNull = Array(92).fill(7);
+  withNull[50] = null;
+  assert.strictEqual(fn.hourlyPrices(priceJson(start, 900, withNull), spring), null, "unpublished slot");
+  const gap = JSON.parse(priceJson(start, 900, Array(92).fill(7)));
+  gap.unix_seconds.splice(30, 1);
+  gap.price.splice(30, 1);
+  assert.strictEqual(fn.hourlyPrices(JSON.stringify(gap), spring), null, "missing slot");
+  const mismatch = JSON.parse(priceJson(start, 900, Array(92).fill(7)));
+  mismatch.price.pop();
+  assert.strictEqual(fn.hourlyPrices(JSON.stringify(mismatch), spring), null, "length mismatch");
+  assert.strictEqual(fn.hourlyPrices(priceJson(start, 600, Array(138).fill(7)), spring), null, "unsupported resolution");
+  assert.strictEqual(fn.hourlyPrices('{"unix_seconds":[1,2', spring), null);
+  assert.strictEqual(fn.hourlyPrices("null", spring), null);
+  assert.strictEqual(fn.hourlyPrices('{"price":"7"}', spring), null);
+  assert.strictEqual(fn.hourlyPrices("", spring), null);
 });
 
 test("first start locks today's fallback, fetches tomorrow and enforces the relay", () => {
   const env = loadScript({
     now: utc("2026-12-06T12:30:00Z"),
-    kvs: { entsoe_token: "SECRET-TOKEN" },
-    http: okResponse(dec7Xml())
+    http: okResponse(dec7Json())
   });
   assert.deepStrictEqual(env.switchSets, [true]);
   assert.strictEqual(env.urls.length, 1);
-  assert.match(env.urls[0], /documentType=A44/);
-  assert.match(env.urls[0], /in_Domain=10YBE----------2&out_Domain=10YBE----------2/);
-  assert.match(env.urls[0], /periodStart=202612062300&periodEnd=202612072300/);
-  assert.ok(!env.logs.join("\n").includes("SECRET-TOKEN"), "token must not be logged");
+  assert.strictEqual(env.urls[0], "https://api.energy-charts.info/price?bzn=BE&start=" +
+    utc("2026-12-06T23:00:00Z") + "&end=" + (utc("2026-12-07T23:00:00Z") - 1));
   assert.deepStrictEqual(JSON.parse(env.kvs.boiler_plans), [
     { d: 20261206, s: "f", h: [2, 3, 4, 12, 13, 14], c: "6|2|12" },
     { d: 20261207, s: "e", h: [1, 3, 5, 10, 22, 23], c: "6|2|12" }
@@ -287,13 +299,12 @@ test("first start locks today's fallback, fetches tomorrow and enforces the rela
 });
 
 test("does not fetch before publication time", () => {
-  const env = loadScript({ now: utc("2026-12-06T12:00:00Z"), kvs: { entsoe_token: "t" } });
+  const env = loadScript({ now: utc("2026-12-06T12:00:00Z") });
   assert.strictEqual(env.urls.length, 0);
 });
 
 test("stored price plan survives restart while API is down; retries are rate limited", () => {
   const kvs = {
-    entsoe_token: "t",
     boiler_plans: JSON.stringify([{ d: 20261207, s: "e", h: [1, 3, 5, 10, 22, 23] }])
   };
   const env = loadScript({
@@ -323,30 +334,29 @@ test("stored price plan survives restart while API is down; retries are rate lim
   assert.deepStrictEqual(stored.map((p) => [p.d, p.s]), [[20261208, "f"]], "fallback locked and old plans pruned");
 });
 
-test("handles HTTP errors and malformed responses without crashing", () => {
-  const http401 = loadScript({
+test("handles HTTP errors, unpublished days and malformed responses without crashing", () => {
+  const http500 = loadScript({
     now: utc("2026-12-06T12:30:00Z"),
-    kvs: { entsoe_token: "t" },
     output: true,
-    http: (params, cb) => cb({ code: 401, body: "" }, 0, "")
+    http: (params, cb) => cb({ code: 500, body: "" }, 0, "")
   });
-  assert.ok(http401.logs.some((l) => l.includes("HTTP 401")));
+  assert.ok(http500.logs.some((l) => l.includes("HTTP 500)")));
+
+  const unpublished = loadScript({
+    now: utc("2026-12-06T12:30:00Z"),
+    output: true,
+    http: (params, cb) => cb({ code: 404, body: "no content available" }, 0, "")
+  });
+  assert.ok(unpublished.logs.some((l) => l.includes("HTTP 404, not published yet")));
+  assert.strictEqual(unpublished.output, true, "today's plan keeps running");
 
   const malformed = loadScript({
     now: utc("2026-12-06T12:30:00Z"),
-    kvs: { entsoe_token: "t" },
     output: true,
-    http: okResponse("<Publication_MarketDocument><Period><timeInterval><start>bad")
+    http: okResponse('{"unix_seconds":[1796684400,')
   });
   assert.ok(malformed.logs.some((l) => l.includes("no complete price data")));
   assert.strictEqual(JSON.parse(malformed.kvs.boiler_plans).length, 1);
-});
-
-test("missing token uses fallback without fetching", () => {
-  const env = loadScript({ now: utc("2026-12-06T12:30:00Z"), output: true });
-  assert.ok(env.logs.some((l) => l.includes("No ENTSO-E token")));
-  assert.strictEqual(env.urls.length, 0);
-  assert.strictEqual(env.output, true);
 });
 
 test("leaves the relay unchanged until time is synchronized", () => {
@@ -356,7 +366,7 @@ test("leaves the relay unchanged until time is synchronized", () => {
 });
 
 test("ignores corrupt stored plans", () => {
-  const env = loadScript({ now: utc("2026-12-06T12:30:00Z"), kvs: { boiler_plans: "{not json" } });
+  const env = loadScript({ now: utc("2026-12-06T12:30:00Z"), kvs: { boiler_plans: "{not json" }, http: apiDown });
   assert.ok(env.logs.some((l) => l.includes("Ignoring unreadable stored plans")));
   assert.strictEqual(JSON.parse(env.kvs.boiler_plans)[0].s, "f");
 });
@@ -404,7 +414,7 @@ test("boost overlaps scheduled heating without reducing or extending the daily p
 });
 
 test("boost resumes after restart and can cross midnight", () => {
-  const env = loadScript({ now: utc("2026-12-06T22:30:00Z") });
+  const env = loadScript({ now: utc("2026-12-06T22:30:00Z"), http: apiDown });
   env.press();
   const restarted = loadScript({
     now: env.now + 2400, kvs: env.kvs
@@ -551,8 +561,7 @@ test("fallback uses configured hours and start times, splitting and skipping ove
 test("changed settings re-plan tomorrow but never today", () => {
   const env = loadScript({
     now: utc("2026-12-06T12:30:00Z"),
-    kvs: { entsoe_token: "t" },
-    http: okResponse(dec7Xml())
+    http: okResponse(dec7Json())
   });
   assert.strictEqual(env.urls.length, 1);
   env.vc.hours.value = 4;

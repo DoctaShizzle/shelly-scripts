@@ -1,8 +1,9 @@
 # Boiler dynamic scheduler
 
 Plans 6 hours (adjustable) for an electric warm-water boiler on every Belgian
-calendar day, using the cheapest hours from the ENTSO-E day-ahead market. The
-selected hours do not need to be consecutive.
+calendar day, using the cheapest day-ahead market hours from the
+[Energy-Charts API](https://api.energy-charts.info/). The selected hours do not
+need to be consecutive. No account or API token is needed.
 
 If no validated price plan exists for a day, the script runs a fixed fallback
 schedule: by default **02:00–05:00 and 12:00–15:00** Belgian time.
@@ -13,10 +14,10 @@ and holds the settings and a boost toggle.
 | Item | Value |
 |------|-------|
 | Target device | Shelly Pro 2: O1 (`switch:0`) boiler, O2 (`switch:1`) fallback light, first input (`input:0`) boost button |
-| Firmware | 2.2.0 or newer (managed virtual components with group membership). Unit-tested only; not yet run on the target device (2.2.0) |
-| Market | Belgium, bidding zone `10YBE----------2` |
+| Firmware | 2.2.0 or newer (managed virtual components with group membership). Tested on a Pro 2 with 2.2.0 |
+| Market | Belgium, day-ahead prices for bidding zone `BE` (data: Bundesnetzagentur \| SMARD.de, CC BY 4.0, via Energy-Charts) |
 | Time zone | Europe/Brussels, computed by the script; the device needs only NTP time |
-| Effect | Controls both outputs and overrides manual output changes; input button and panel toggle start extra heating; creates 9 virtual components |
+| Effect | Controls both outputs and overrides manual output changes; input button and panel toggle start extra heating; creates 9 virtual components; makes one HTTPS request per day (more when retrying) |
 
 ## Behavior
 
@@ -25,7 +26,9 @@ and holds the settings and a boost toggle.
   includes the 23- and 25-hour DST days.
 - **Price plan**: after 13:15 local time, the script fetches tomorrow's
   day-ahead prices, averages them per hour (15-minute prices are supported),
-  and stores the cheapest hours in KVS. Ties go to the earlier hour.
+  and stores the cheapest hours in KVS. Ties go to the earlier hour. See
+  [Algorithm and design decisions](docs/algorithm.md) for the details and for
+  why Energy-Charts is used instead of ENTSO-E.
 - **API failure**: an API failure does not invalidate an existing plan. Fetches
   are retried every 30 minutes until the end of the day. If tomorrow still has
   no price plan at midnight, the fixed fallback is locked for that whole day.
@@ -68,10 +71,12 @@ only allows heating; it doesn't force the boiler to heat.
 ## Documentation
 
 - [Installation](docs/installation.md): step-by-step beginner guide covering
-  wiring, ENTSO-E token, output and input setup in the web UI, storing the
-  token, creating and starting the script, the panel, and uninstalling
+  wiring, output and input setup in the web UI, creating, running and
+  auto-starting the script, the panel, and uninstalling
 - [Operation and troubleshooting](docs/operation.md): console messages, stored
-  plans, fetch errors, operator checks, settings and reporting
+  plans, fetch errors, memory, operator checks, settings and reporting
+- [Algorithm and design decisions](docs/algorithm.md): how plans are made,
+  validated and enforced, and why the price source was chosen
 
 ## Usage, verification and recovery
 
@@ -97,9 +102,10 @@ root:
 node --test "scripts\boiler-dynamic-scheduler\tests\*.test.js"
 ```
 
-The tests mock the Shelly APIs and ENTSO-E responses. They cover DST days,
-15-minute and compressed A03 prices, cheapest-hour selection, fallback locking,
-persistence across restarts, retry limits, missing tokens, malformed responses,
+The tests mock the Shelly APIs and Energy-Charts responses. They cover DST
+days, 15-minute and hourly prices, cheapest-hour selection, fallback locking,
+persistence across restarts, retry limits, unpublished days (HTTP 404),
+malformed, gapped and incomplete responses,
 time-sync waits, override reversal, button and toggle boosts,
 expiry/restart/overlap, fallback indication, panel status updates, the enable
 toggle, configurable fallback blocks, re-planning after settings changes and
@@ -122,6 +128,10 @@ Keep these in mind when editing the script. The tests emulate the handle crash,
   overflow it. Keep call chains shallow and expressions flat, and run `tick`
   from a fresh timer (`requestTick`) when a callback triggers it.
 - `Array.prototype.sort` does not exist; use `sortNumbers`.
+- All scripts share about 25 KB of memory. The scheduler peaks at about
+  20.4 KB while it fetches prices. A larger response (such as ENTSO-E's
+  15 KB XML) makes the script stop with `out_of_memory`. See
+  [algorithm.md](docs/algorithm.md#price-data-source).
 
 ## Configuration
 
@@ -139,11 +149,13 @@ panel is unavailable.
 | `boostMinutes` | `60` | Default boost duration |
 | `hoursPerDay` | `6` | Default hours planned per day |
 | `fallbackNightStartHour` / `fallbackDayStartHour` | `2` / `12` | Default fallback block starts; the night block gets the larger half |
-| `biddingZone` | `10YBE----------2` | ENTSO-E area code (Belgium) |
+| `biddingZone` | `BE` | Energy-Charts bidding zone (Belgium) |
+| `apiUrl` | `https://api.energy-charts.info/price` | Price API endpoint |
 | `fetchAfterLocalMinutes` | `13:15` | Earliest time to fetch tomorrow's prices |
 | `retryIntervalSec` | `1800` | Delay between failed fetches |
-| `tokenKey` / `plansKey` | `entsoe_token` / `boiler_plans` | KVS keys |
+| `plansKey` | `boiler_plans` | KVS key for stored plans |
 | `boostKey` | `boiler_boost_until` | Persistent UTC boost expiry |
 
-The ENTSO-E token is stored in the device KVS, not in the script, so it is never
-committed. The script doesn't log it.
+The script stores no credentials. Price data: Bundesnetzagentur | SMARD.de,
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
+retrieved through Energy-Charts (Fraunhofer ISE).

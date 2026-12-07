@@ -19,7 +19,7 @@ have checked that it is suitable for your device and connected equipment.
 
 | Script | Description | Status |
 | --- | --- | --- |
-| [Boiler dynamic scheduler](scripts/boiler-dynamic-scheduler/README.md) | Schedules a Shelly Pro 2 boiler using Belgian day-ahead prices, with fixed fallback, a button or web UI boost, an O2 fallback indicator, and a status and settings panel in the device web UI. Requires firmware 2.2.0 or newer. | Unit-tested; not yet verified on device firmware. |
+| [Boiler dynamic scheduler](scripts/boiler-dynamic-scheduler/README.md) | Schedules a Shelly Pro 2 boiler using Belgian day-ahead prices from the Energy-Charts API (no token needed), with fixed fallback, a button or web UI boost, an O2 fallback indicator, and a status and settings panel in the device web UI. Requires firmware 2.2.0 or newer. | Unit-tested; price fetch and planning verified on a Pro 2 with firmware 2.2.0. Operator checks pending. |
 
 ## Repository structure
 

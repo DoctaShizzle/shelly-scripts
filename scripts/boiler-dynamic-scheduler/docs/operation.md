@@ -18,8 +18,7 @@
 | `Virtual components unavailable (...)` | The panel could not be found; CONFIG defaults are used for the listed settings |
 | `Could not update virtual component '...'` | Writing a status value to the panel failed; control continues |
 | `Could not save boost expiry to KVS` | Boost works in memory; restart persistence is not guaranteed |
-| `Price fetch failed (...); retrying in 30 min` | ENTSO-E request failed or returned incomplete data |
-| `No ENTSO-E token in KVS key 'entsoe_token'` | Token missing; only the fallback is used |
+| `Price fetch failed (...); retrying in 30 min` | The price request failed, the prices are not published yet, or the data was incomplete |
 | `Waiting for time sync; output left unchanged` | No valid time yet |
 | `switch:N not found` | Wrong output configuration or unavailable component |
 
@@ -41,7 +40,7 @@ open **Advanced → KVS** and look at `boiler_plans`, or open
 [{"d":20261206,"s":"f","h":[2,3,4,12,13,14],"c":"6|2|12"},{"d":20261207,"s":"e","h":[1,3,5,10,22,23],"c":"6|2|12"}]
 ```
 
-`d` is the Belgian date, `s` is the source (`e` = ENTSO-E, `f` = fallback), and
+`d` is the Belgian date, `s` is the source (`e` = price plan, `f` = fallback), and
 `h` contains elapsed-hour indexes from local midnight. On normal days, these
 match clock hours. `c` records the settings used (hours per day, night start,
 afternoon start); a future plan with other settings is discarded and made again.
@@ -53,14 +52,35 @@ script. This also locks today to the fallback.
 
 | Error | Likely cause |
 |-------|--------------|
-| `HTTP 401` | Token invalid, or API access not yet granted |
-| `HTTP 400` / `no complete price data` | Prices not published yet, or ENTSO-E returned no data or an acknowledgement document |
+| `HTTP 404, not published yet` | Tomorrow's prices are not published yet (normally around 13:00) |
+| `HTTP 429` | Too many requests to Energy-Charts; the script retries in 30 minutes |
+| `no complete price data` | The response is malformed, has a gap or `null` price, or doesn't cover every hour of the day |
 | `error -104` | Timeout; check internet access and DNS |
 | `error -108` / `-14` | Response too large for the device |
 | `error -114` | Network, DNS or TLS failure |
 
-The script requests one Belgian day at a time to keep responses small. A plan is
-saved only when every hour of that day has a price.
+The script requests one Belgian day at a time from
+`https://api.energy-charts.info/price?bzn=BE&start=...&end=...`. You can open
+that address in a browser to see what the device receives. A plan is saved
+only when every hour of that day has a price. See
+[algorithm.md](algorithm.md#fetching-and-validating-prices) for the checks.
+
+## Memory
+
+All scripts on the device share one memory pool of about 25 KB. Measured on a
+Pro 2 with firmware 2.2.0 and no other scripts:
+
+| Moment | Memory used by the script |
+|--------|---------------------------|
+| Running, between fetches | about 9.2 KB |
+| Highest point (during the price fetch) | about 20.4 KB |
+
+Check the current values with
+`http://192.168.0.48/rpc/Script.GetStatus?id=1`: `mem_used`, `mem_peak` (highest
+since the script started) and `mem_free` (free for all scripts). If you run
+other scripts, restart this one after 13:15 so it fetches prices, then check
+that `mem_free` stays above a few KB. If a script stops with `out_of_memory`,
+the relays keep their last state.
 
 ## Operator checks
 
@@ -73,9 +93,10 @@ Perform these checks before enabling **Run on startup**:
 3. **Restart**: stop and start the script. The console shouldn't print a new
    plan for an existing day, and the relay state should remain correct.
 4. **API failure**: after 13:15 and before tomorrow's plan is stored,
-   temporarily set the token to an invalid value. The console should report
-   `HTTP 401` and retry, while today's plan continues. Restore the correct token
-   afterward.
+   temporarily disconnect the internet (for example, unplug the router's
+   internet cable) and restart the script. The console should report
+   `Price fetch failed (error ...)` and retry 30 minutes later, while today's
+   plan continues. Reconnect afterward; the next retry stores the price plan.
 5. **Reboot**: once auto-start is enabled, reboot the device and confirm the
    relay returns to the planned state after time sync.
 6. **Boost**: outside scheduled hours press the first button. O1 should turn on
@@ -131,8 +152,9 @@ start hours are read on every tick; a change is detected within 15 seconds.
 Wiring-related settings (output and input IDs, bidding zone, KVS keys, fetch
 time) remain in `CONFIG`; change them only by editing the script. Input type and
 detachment are device settings (see [installation](installation.md)), not script
-settings. The API token stays in KVS: neither KVS nor a virtual component is a
-secret vault, so protect the device with a password.
+settings. The script uses no credentials. Anyone on the network who can open
+the device web page can change the settings, so protect the device with a
+password under **Settings → Authentication**.
 
 ### Reporting
 
